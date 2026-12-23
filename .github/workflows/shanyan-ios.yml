@@ -36,9 +36,9 @@ jobs:
           ls "$APP"
           mkdir Payload
           cp -R "$APP" Payload/
-          zip -qr yamabiko-shanyan-fix1.ipa Payload
-          ls -la yamabiko-shanyan-fix1.ipa
+          zip -qr yamabiko-shanyan-fix2.ipa Payload
+          ls -la yamabiko-shanyan-fix2.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: yamabiko-shanyan-fix1
-          path: mobile/vpn/yamabiko-shanyan-fix1.ipa
+          name: yamabiko-shanyan-fix2
+          path: mobile/vpn/yamabiko-shanyan-fix2.ipa

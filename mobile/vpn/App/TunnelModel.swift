@@ -47,11 +47,21 @@ final class TunnelModel: ObservableObject {
   /// core log, version and status. No configuration, no passwords.
   var exportLog: String {
     var lines = ["山彦日志 version=\(version) status=\(status.rawValue) configLen=\(config.count)",
+                 "bundle=\(Bundle.main.bundleIdentifier ?? "?") provider=\(providerID)",
                  "diag: \(diag)", "-- app --"]
     lines += appLog
     lines.append("-- core --")
     lines += log
     return lines.joined(separator: "\n")
+  }
+
+  /// providerBundleIdentifier in the saved VPN configuration, for
+  /// comparing against Bundle.main.bundleIdentifier + ".tunnel" (fix2):
+  /// a signing tool that renames one but not the other breaks provider
+  /// messages while the tunnel itself may still start from the saved
+  /// configuration.
+  var providerID: String {
+    (manager?.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier ?? "?"
   }
 
   private var manager: NETunnelProviderManager?
@@ -111,7 +121,8 @@ final class TunnelModel: ObservableObject {
   private func statusChanged() {
     guard let manager else { return }
     status = manager.connection.status
-    note("status=\(status.rawValue)")
+    if status != .connected { pinged = false }
+    note("status=\(status.rawValue) bundle=\(Bundle.main.bundleIdentifier ?? "?") provider=\(providerID)")
     poll?.cancel()
     poll = nil
     if status == .connected {
@@ -174,20 +185,21 @@ final class TunnelModel: ObservableObject {
   // MARK: asking the tunnel
 
   private var lastSendProblem = ""
+  /// Raw head of the last provider reply, whatever it was (fix2).
+  private(set) var lastReplyRaw = ""
+  private var pinged = false
 
-  private func send(_ request: TunnelRequest) async -> Data? {
-    guard let manager else { lastSendProblem = "no manager"; return nil }
+  private func send(_ text: String) async -> Data? {
+    guard let manager else { lastSendProblem = "no manager"; lastReplyRaw = ""; return nil }
     guard let session = manager.connection as? NETunnelProviderSession else {
       lastSendProblem = "connection is not a tunnel session"
+      lastReplyRaw = ""
       return nil
     }
-    guard let data = try? JSONEncoder().encode(request) else {
-      lastSendProblem = "request encode failed"
-      return nil
-    }
+    let data = Data(text.utf8)
     // With a timeout: a provider message that is never answered must not
     // stall the polling loop for good (fix1).
-    return await withCheckedContinuation { continuation in
+    let (value, why, raw): (Data?, String, String) = await withCheckedContinuation { continuation in
       var resumed = false
       let lock = NSLock()
       func resume(_ value: Data?, _ why: String) {
@@ -196,8 +208,8 @@ final class TunnelModel: ObservableObject {
         resumed = true
         lock.unlock()
         if first {
-          Task { @MainActor in self.lastSendProblem = why }
-          continuation.resume(returning: value)
+          let raw = value.map { String(data: $0, encoding: .utf8) ?? "<\($0.count) non-utf8 bytes>" } ?? ""
+          continuation.resume(returning: (value, why, raw))
         }
       }
       do {
@@ -212,35 +224,45 @@ final class TunnelModel: ObservableObject {
         resume(nil, "provider did not answer in 3s")
       }
     }
+    lastSendProblem = why
+    lastReplyRaw = String(raw.prefix(160)).replacingOccurrences(of: "\n", with: " ")
+    return value
   }
 
   /// A request to the core's control plane: the status code and the body.
   private func control(_ method: String, _ target: String) async -> TunnelAnswer? {
-    guard let data = await send(TunnelRequest(op: "control", method: method, target: target))
-    else { return nil }
+    guard let data = await send("control \(method) \(target)") else { return nil }
     return try? JSONDecoder().decode(TunnelAnswer.self, from: data)
   }
 
   /// Reads the tunnel's status and what it has logged since last time.
   func refresh() async {
+    if !pinged {
+      pinged = true
+      _ = await send("ping")
+      note("ping reply: \(lastReplyRaw.isEmpty ? lastSendProblem : lastReplyRaw) bundle=\(Bundle.main.bundleIdentifier ?? "?") provider=\(providerID)")
+    }
     if let answer = await control("GET", "/status") {
       if answer.status == 200 {
         take(status: answer.body)
-        diag = "diag: status ok active=\(active) up=\(bytesUp) down=\(bytesDown)"
+        diag = "diag: status ok active=\(active) up=\(bytesUp) down=\(bytesDown) raw=\(lastReplyRaw)"
         if appLog.last?.contains("status ok") != true { note(diag) }
       } else {
-        diag = "diag: status code \(answer.status): \(String(answer.body.prefix(160)))"
+        diag = "diag: status code \(answer.status): \(String(answer.body.prefix(160))) raw=\(lastReplyRaw)"
         note(diag)
       }
     } else {
-      diag = "diag: no answer (\(lastSendProblem))"
+      diag = "diag: no answer (\(lastSendProblem)) raw=\(lastReplyRaw)"
       note(diag)
     }
-    if let data = await send(TunnelRequest(op: "logs")),
-      let text = String(data: data, encoding: .utf8), !text.isEmpty
+    if let data = await send("logs"),
+      let text = String(data: data, encoding: .utf8), text.hasPrefix("LOGS\n")
     {
-      log.append(contentsOf: text.split(separator: "\n").map(String.init))
-      if log.count > 400 { log.removeFirst(log.count - 400) }
+      let body = String(text.dropFirst(5))
+      if !body.isEmpty {
+        log.append(contentsOf: body.split(separator: "\n").map(String.init))
+        if log.count > 400 { log.removeFirst(log.count - 400) }
+      }
     }
   }
 

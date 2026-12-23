@@ -81,20 +81,38 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
   /// The application's questions: about the tunnel, through the core's
   /// control plane in this process (no port is opened), and for the log.
+  // fix2: plain-text protocol ("ping", "logs", "control GET /status"),
+  // old JSON still accepted. Never replies nil: every failure answers
+  // with an "ERR ..." line the app can show, so a silent nil from the
+  // system is distinguishable from an answer of ours.
   override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
-    guard let request = try? JSONDecoder().decode(TunnelRequest.self, from: messageData) else {
-      completionHandler?(nil)
-      return
-    }
+    let extID = Bundle.main.bundleIdentifier ?? "?"
+    func reply(_ text: String) { completionHandler?(Data(text.utf8)) }
+    let text = String(data: messageData, encoding: .utf8) ?? ""
+    let head = String(text.prefix(100)).replacingOccurrences(of: "\n", with: " ")
     DispatchQueue.global(qos: .userInitiated).async {
-      switch request.op {
-      case "control":
-        completionHandler?(
-          MobileTunnelControl(request.method, request.target, request.body).data(using: .utf8))
-      case "logs":
-        completionHandler?(MobileLogs().data(using: .utf8))
-      default:
-        completionHandler?(nil)
+      if text == "ping" {
+        reply("PONG ext=\(extID) bytes=\(messageData.count)")
+      } else if text == "logs" {
+        reply("LOGS\n" + MobileLogs())
+      } else if text.hasPrefix("control ") {
+        let parts = text.split(separator: " ", maxSplits: 2).map(String.init)
+        if parts.count == 3 {
+          reply(MobileTunnelControl(parts[1], parts[2], ""))
+        } else {
+          reply("ERR bad control request ext=\(extID) bytes=\(messageData.count) head=\(head)")
+        }
+      } else if let request = try? JSONDecoder().decode(TunnelRequest.self, from: messageData) {
+        switch request.op {
+        case "control":
+          reply(MobileTunnelControl(request.method, request.target, request.body))
+        case "logs":
+          reply("LOGS\n" + MobileLogs())
+        default:
+          reply("ERR unknown op=\(request.op) ext=\(extID) bytes=\(messageData.count) head=\(head)")
+        }
+      } else {
+        reply("ERR undecodable ext=\(extID) bytes=\(messageData.count) head=\(head)")
       }
     }
   }
