@@ -35,6 +35,7 @@ struct ContentView: View {
             }
             LabeledContent("Sent", value: bytes(model.bytesUp))
             LabeledContent("Received", value: bytes(model.bytesDown))
+            Text(model.diag).font(.caption2).foregroundStyle(.secondary)
           }
           if !model.lanes.isEmpty {
             Section("Lanes") {
@@ -89,7 +90,7 @@ struct ContentView: View {
           Text(model.version).font(.footnote).foregroundStyle(.secondary)
         }
       }
-      .navigationTitle("yamabiko")
+      .navigationTitle("山彦")
       .sheet(isPresented: $editing) { editor }
     }
   }

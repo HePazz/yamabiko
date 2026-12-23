@@ -1,0 +1,44 @@
+name: shanyan-ios
+on:
+  workflow_dispatch:
+  push:
+    branches: [shanyan-fix]
+permissions:
+  contents: read
+jobs:
+  vpn:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gomobile framework
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          go get golang.org/x/mobile/bind@latest
+          "$(go env GOPATH)/bin/gomobile" init
+          "$(go env GOPATH)/bin/gomobile" bind -target=ios -iosversion=15.0 -o Yamabiko.xcframework ./mobile
+          git checkout -- go.mod go.sum
+      - name: build unsigned vpn ipa
+        working-directory: mobile/vpn
+        run: |
+          brew install xcodegen
+          mkdir -p Frameworks
+          cp -R ../../Yamabiko.xcframework Frameworks/
+          xcodegen generate
+          xcodebuild -project YamabikoVPN.xcodeproj -scheme YamabikoVPN -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          APP=build/Build/Products/Release-iphoneos/YamabikoVPN.app
+          test -d "$APP/PlugIns/YamabikoTunnel.appex"
+          ls "$APP"
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qr yamabiko-shanyan-fix1.ipa Payload
+          ls -la yamabiko-shanyan-fix1.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yamabiko-shanyan-fix1
+          path: mobile/vpn/yamabiko-shanyan-fix1.ipa

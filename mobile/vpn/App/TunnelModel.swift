@@ -29,6 +29,9 @@ final class TunnelModel: ObservableObject {
   @Published private(set) var bytesUp: Int64 = 0
   @Published private(set) var bytesDown: Int64 = 0
   @Published private(set) var log: [String] = []
+  /// Diagnosis of the last status request, shown on screen: why the
+  /// exit and byte counts are what they are (fix1).
+  @Published private(set) var diag: String = "diag: not asked yet"
 
   private var manager: NETunnelProviderManager?
   private var observer: NSObjectProtocol?
@@ -148,15 +151,43 @@ final class TunnelModel: ObservableObject {
 
   // MARK: asking the tunnel
 
+  private var lastSendProblem = ""
+
   private func send(_ request: TunnelRequest) async -> Data? {
-    guard let session = manager?.connection as? NETunnelProviderSession,
-      let data = try? JSONEncoder().encode(request)
-    else { return nil }
+    guard let manager else { lastSendProblem = "no manager"; return nil }
+    guard let session = manager.connection as? NETunnelProviderSession else {
+      lastSendProblem = "connection is not a tunnel session"
+      return nil
+    }
+    guard let data = try? JSONEncoder().encode(request) else {
+      lastSendProblem = "request encode failed"
+      return nil
+    }
+    // With a timeout: a provider message that is never answered must not
+    // stall the polling loop for good (fix1).
     return await withCheckedContinuation { continuation in
+      var resumed = false
+      let lock = NSLock()
+      func resume(_ value: Data?, _ why: String) {
+        lock.lock()
+        let first = !resumed
+        resumed = true
+        lock.unlock()
+        if first {
+          Task { @MainActor in self.lastSendProblem = why }
+          continuation.resume(returning: value)
+        }
+      }
       do {
-        try session.sendProviderMessage(data) { continuation.resume(returning: $0) }
+        try session.sendProviderMessage(data) { reply in
+          resume(reply, reply == nil ? "provider replied nil" : "")
+        }
       } catch {
-        continuation.resume(returning: nil)
+        resume(nil, "sendProviderMessage threw: \(error.localizedDescription)")
+        return
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
+        resume(nil, "provider did not answer in 3s")
       }
     }
   }
@@ -170,8 +201,15 @@ final class TunnelModel: ObservableObject {
 
   /// Reads the tunnel's status and what it has logged since last time.
   func refresh() async {
-    if let answer = await control("GET", "/status"), answer.status == 200 {
-      take(status: answer.body)
+    if let answer = await control("GET", "/status") {
+      if answer.status == 200 {
+        take(status: answer.body)
+        diag = "diag: status ok active=\(active) up=\(bytesUp) down=\(bytesDown)"
+      } else {
+        diag = "diag: status code \(answer.status): \(String(answer.body.prefix(160)))"
+      }
+    } else {
+      diag = "diag: no answer (\(lastSendProblem))"
     }
     if let data = await send(TunnelRequest(op: "logs")),
       let text = String(data: data, encoding: .utf8), !text.isEmpty
@@ -185,8 +223,9 @@ final class TunnelModel: ObservableObject {
     guard let data = body.data(using: .utf8),
       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else { return }
-    active = json["active"] as? String ?? ""
     exits = json["exits"] as? [String] ?? []
+    active = json["active"] as? String ?? ""
+    if active.isEmpty { active = exits.first ?? "" }
     let stats = json["stats"] as? [String: Any] ?? [:]
     bytesUp = (stats["bytes_up"] as? NSNumber)?.int64Value ?? 0
     bytesDown = (stats["bytes_down"] as? NSNumber)?.int64Value ?? 0

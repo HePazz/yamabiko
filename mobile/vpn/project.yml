@@ -46,7 +46,11 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: yamabiko
+        CFBundleDisplayName: 山彦
+        CFBundleIcons:
+          CFBundlePrimaryIcon:
+            CFBundleIconFiles: [AppIcon60, AppIcon120, AppIcon180]
+            CFBundleIconName: AppIcon
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleLocalizations: [en, zh-Hans]
