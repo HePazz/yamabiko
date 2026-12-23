@@ -35,6 +35,7 @@ struct ContentView: View {
             }
             LabeledContent("Sent", value: bytes(model.bytesUp))
             LabeledContent("Received", value: bytes(model.bytesDown))
+            LabeledContent("延迟", value: latencyText)
             Text(model.diag).font(.caption2).foregroundStyle(.secondary)
           }
           if !model.lanes.isEmpty {
@@ -151,6 +152,15 @@ struct ContentView: View {
   /// set to even when the configuration no longer has it.
   private func choices(for lane: Lane) -> [String] {
     model.exits.contains(lane.exit) ? model.exits : model.exits + [lane.exit]
+  }
+
+  private var latencyText: String {
+    guard let rtt = model.rttMs else { return "--" }
+    var text = "\(Int(rtt.rounded())) ms"
+    if let loss = model.lossPct, loss > 0 {
+      text += String(format: " · 丢包 %.1f%%", loss)
+    }
+    return text
   }
 
   private func bytes(_ n: Int64) -> String {

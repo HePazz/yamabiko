@@ -28,6 +28,11 @@ final class TunnelModel: ObservableObject {
   @Published private(set) var lanes: [Lane] = []
   @Published private(set) var bytesUp: Int64 = 0
   @Published private(set) var bytesDown: Int64 = 0
+  /// Tunnel-measured RTT and loss from /status stats (fix2): the
+  /// tunnel's own measurement, no extra probe packets. nil until a
+  /// status answer arrives, shown as --.
+  @Published private(set) var rttMs: Double?
+  @Published private(set) var lossPct: Double?
   @Published private(set) var log: [String] = []
   /// Diagnosis of the last status request, shown on screen: why the
   /// exit and byte counts are what they are (fix1).
@@ -136,6 +141,8 @@ final class TunnelModel: ObservableObject {
       active = ""
       exits = []
       lanes = []
+      rttMs = nil
+      lossPct = nil
     }
   }
 
@@ -276,6 +283,8 @@ final class TunnelModel: ObservableObject {
     let stats = json["stats"] as? [String: Any] ?? [:]
     bytesUp = (stats["bytes_up"] as? NSNumber)?.int64Value ?? 0
     bytesDown = (stats["bytes_down"] as? NSNumber)?.int64Value ?? 0
+    rttMs = (stats["rtt_ms"] as? NSNumber)?.doubleValue
+    lossPct = (stats["loss_pct"] as? NSNumber)?.doubleValue
     lanes = (json["lanes"] as? [[String: Any]] ?? []).map {
       Lane(
         name: $0["name"] as? String ?? "", exit: $0["exit"] as? String ?? "",
