@@ -75,15 +75,14 @@ struct ContentView: View {
           )
         }
 
-        if !model.log.isEmpty {
-          Section("Log") {
-            Text(model.log.suffix(60).joined(separator: "\n"))
-              .font(.system(.caption2, design: .monospaced))
-              .textSelection(.enabled)
-            Button("Copy the log") {
-              UIPasteboard.general.string = model.log.joined(separator: "\n")
-            }
+        Section("日志") {
+          Button("复制全部日志") {
+            UIPasteboard.general.string = model.exportLog
           }
+          ShareLink(item: model.exportLog) { Text("分享日志") }
+          Text((model.appLog.suffix(30) + model.log.suffix(30)).joined(separator: "\n"))
+            .font(.system(.caption2, design: .monospaced))
+            .textSelection(.enabled)
         }
 
         Section {

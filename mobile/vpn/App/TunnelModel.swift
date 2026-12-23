@@ -32,6 +32,27 @@ final class TunnelModel: ObservableObject {
   /// Diagnosis of the last status request, shown on screen: why the
   /// exit and byte counts are what they are (fix1).
   @Published private(set) var diag: String = "diag: not asked yet"
+  /// App-side log lines with timestamps, for the copy-log button.
+  /// Never contains the configuration text or any password.
+  @Published private(set) var appLog: [String] = []
+
+  func note(_ text: String) {
+    let f = DateFormatter()
+    f.dateFormat = "HH:mm:ss"
+    appLog.append("[\(f.string(from: Date()))] \(text)")
+    if appLog.count > 500 { appLog.removeFirst(appLog.count - 500) }
+  }
+
+  /// Everything worth sending back when something is wrong: app log,
+  /// core log, version and status. No configuration, no passwords.
+  var exportLog: String {
+    var lines = ["山彦日志 version=\(version) status=\(status.rawValue) configLen=\(config.count)",
+                 "diag: \(diag)", "-- app --"]
+    lines += appLog
+    lines.append("-- core --")
+    lines += log
+    return lines.joined(separator: "\n")
+  }
 
   private var manager: NETunnelProviderManager?
   private var observer: NSObjectProtocol?
@@ -90,6 +111,7 @@ final class TunnelModel: ObservableObject {
   private func statusChanged() {
     guard let manager else { return }
     status = manager.connection.status
+    note("status=\(status.rawValue)")
     poll?.cancel()
     poll = nil
     if status == .connected {
@@ -205,11 +227,14 @@ final class TunnelModel: ObservableObject {
       if answer.status == 200 {
         take(status: answer.body)
         diag = "diag: status ok active=\(active) up=\(bytesUp) down=\(bytesDown)"
+        if appLog.last?.contains("status ok") != true { note(diag) }
       } else {
         diag = "diag: status code \(answer.status): \(String(answer.body.prefix(160)))"
+        note(diag)
       }
     } else {
       diag = "diag: no answer (\(lastSendProblem))"
+      note(diag)
     }
     if let data = await send(TunnelRequest(op: "logs")),
       let text = String(data: data, encoding: .utf8), !text.isEmpty
