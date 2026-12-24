@@ -1,0 +1,43 @@
+# Yamabiko 增强版配置示例（集成 45MB 内存守卫 + MITM + Rewrite + 策略组 + Fake-IP + 规则集）
+
+[mem_guard]
+# 严格控制 iOS NetworkExtension 内存上限（MB），建议设 45 以留足 5MB 安全余量
+ceiling_mb = 45
+
+[fake_ip]
+enabled = true
+cidr = "198.18.0.0/15"
+max_items = 4096
+
+[mitm]
+enabled = true
+# 仅解密白名单域名，防止 iOS 内存溢出
+hostnames = ["*.example.com", "api.openai.com"]
+max_cert_cache = 64
+max_body_kb = 512
+
+[[rewrite]]
+pattern = "^https?://ads\\.example\\.com/"
+action = "reject"
+
+[[rewrite]]
+pattern = "^https?://old\\.example\\.com/(.*)$"
+action = "302"
+target = "https://new.example.com/$1"
+
+[[policy_groups]]
+name = "AI-Group"
+type = "url-test"
+members = ["tsubasa-us-1", "tsubasa-us-2"]
+
+[[policy_groups]]
+name = "Auto-Fallback"
+type = "fallback"
+members = ["tsubasa-hk-1", "tsubasa-jp-1"]
+
+[[rule_sets]]
+name = "ACL4SSR"
+format = "qx-list"
+# 可直接引用社区 .list 规则集
+url = "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/LocalAreaNetwork.list"
+target = "DIRECT"
