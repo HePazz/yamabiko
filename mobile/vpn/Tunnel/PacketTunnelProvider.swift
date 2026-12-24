@@ -29,6 +29,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       return
     }
     MobileSetMemoryLimit(Shared.memoryLimitMB)
+    _ = MobileEnforce45MBCeiling()
     // The keys the application derived: deriving one here would take 64 MiB,
     // more than this process is allowed.
     if let keys = conf[Shared.keysKey] as? String, !keys.isEmpty {

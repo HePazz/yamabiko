@@ -43,6 +43,49 @@ final class TunnelModel: ObservableObject {
   /// Never contains the configuration text or any password.
   @Published private(set) var appLog: [String] = []
 
+  // MARK: - QX Core (45MB 守卫 / MITM / 规则集 / Fake-IP)
+  @Published var qxMITMEnabled: Bool = UserDefaults.standard.bool(forKey: "qx_mitm_enabled") {
+    didSet { UserDefaults.standard.set(qxMITMEnabled, forKey: "qx_mitm_enabled") }
+  }
+  @Published var qxMITMHosts: String =
+    UserDefaults.standard.string(forKey: "qx_mitm_hosts") ?? "*.example.com, api.openai.com"
+  {
+    didSet { UserDefaults.standard.set(qxMITMHosts, forKey: "qx_mitm_hosts") }
+  }
+  @Published var qxRuleText: String =
+    UserDefaults.standard.string(forKey: "qx_rule_text")
+    ?? "DOMAIN-SUFFIX,openai.com,AI-Group\nDOMAIN,ads.example.com,REJECT\nFINAL,PROXY"
+  {
+    didSet { UserDefaults.standard.set(qxRuleText, forKey: "qx_rule_text") }
+  }
+  @Published private(set) var qxMemSummary: String = "45 MB 守卫未刷新"
+  @Published private(set) var qxRuleCount: Int = 0
+  @Published private(set) var qxLastCAPEM: String = ""
+
+  func refreshQXStatus() {
+    let raw = MobileEnforce45MBCeiling()
+    if let data = raw.data(using: .utf8),
+       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+      let inuse = (obj["heap_inuse_bytes"] as? Double ?? 0) / (1024 * 1024)
+      let ceiling = (obj["ceiling_bytes"] as? Double ?? 47185920) / (1024 * 1024)
+      let level = obj["pressure_level"] as? String ?? "normal"
+      qxMemSummary = String(format: "%.1f / %.0f MB (%@)", inuse, ceiling, level)
+    } else {
+      qxMemSummary = raw
+    }
+    qxRuleCount = MobileLoadQXRuleList(qxRuleText, "")
+    if qxLastCAPEM.isEmpty {
+      qxLastCAPEM = MobileExportMITMCACert()
+    }
+  }
+
+  func testQXMatch(domain: String) -> (policy: String, fakeIP: String) {
+    _ = MobileLoadQXRuleList(qxRuleText, "")
+    let policy = MobileMatchQXRule(domain, "", "")
+    let fakeIP = MobileAssignFakeIP(domain)
+    return (policy, fakeIP)
+  }
+
   func note(_ text: String) {
     let f = DateFormatter()
     f.dateFormat = "HH:mm:ss"

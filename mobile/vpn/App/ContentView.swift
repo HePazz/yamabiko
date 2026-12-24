@@ -6,6 +6,9 @@ import SwiftUI
 struct ContentView: View {
   @EnvironmentObject private var model: TunnelModel
   @State private var editing = false
+  @State private var editingRules = false
+  @State private var testDomain = "api.openai.com"
+  @State private var testResult = ""
 
   var body: some View {
     NavigationStack {
@@ -76,6 +79,44 @@ struct ContentView: View {
           )
         }
 
+        Section("QX 增强内核 (45MB 守卫)") {
+          LabeledContent("内存水位", value: model.qxMemSummary)
+          Button("刷新内存与规则状态") {
+            model.refreshQXStatus()
+          }
+          Toggle("按需 MITM HTTPS 解码", isOn: $model.qxMITMEnabled)
+          if model.qxMITMEnabled {
+            TextField("MITM 域名白名单 (逗号分隔)", text: $model.qxMITMHosts)
+              .font(.footnote)
+              .autocorrectionDisabled()
+              .textInputAutocapitalization(.never)
+            if !model.qxLastCAPEM.isEmpty {
+              Button("复制 Root CA 证书 (PEM)") {
+                UIPasteboard.general.string = model.qxLastCAPEM
+              }
+              ShareLink(item: model.qxLastCAPEM) {
+                Text("导出 / 分享 Root CA 证书")
+              }
+            }
+          }
+          LabeledContent("已加载圈 X / Clash 规则", value: "\(model.qxRuleCount) 条")
+          Button("编辑规则集 (.list)") { editingRules = true }
+          HStack {
+            TextField("测试域名分流与 Fake-IP", text: $testDomain)
+              .font(.footnote)
+              .autocorrectionDisabled()
+              .textInputAutocapitalization(.never)
+            Button("测试") {
+              let res = model.testQXMatch(domain: testDomain)
+              testResult = "策略: \(res.policy) | Fake-IP: \(res.fakeIP)"
+            }
+            .buttonStyle(.borderedProminent)
+          }
+          if !testResult.isEmpty {
+            Text(testResult).font(.caption).foregroundStyle(.secondary)
+          }
+        }
+
         Section("日志") {
           Button("复制全部日志") {
             UIPasteboard.general.string = model.exportLog
@@ -90,8 +131,30 @@ struct ContentView: View {
           Text(model.version).font(.footnote).foregroundStyle(.secondary)
         }
       }
-      .navigationTitle("山彦")
+      .navigationTitle("山彦 · QX")
+      .task { model.refreshQXStatus() }
       .sheet(isPresented: $editing) { editor }
+      .sheet(isPresented: $editingRules) { ruleEditor }
+    }
+  }
+
+  private var ruleEditor: some View {
+    NavigationStack {
+      TextEditor(text: $model.qxRuleText)
+        .font(.system(.footnote, design: .monospaced))
+        .autocorrectionDisabled()
+        .textInputAutocapitalization(.never)
+        .padding(.horizontal, 8)
+        .navigationTitle("圈 X / Clash 规则集")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .confirmationAction) {
+            Button("完成") {
+              model.refreshQXStatus()
+              editingRules = false
+            }
+          }
+        }
     }
   }
 
