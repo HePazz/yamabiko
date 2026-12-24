@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
+import Darwin
 import Foundation
+import Network
 import NetworkExtension
 import Yamabiko
 
@@ -68,6 +70,13 @@ final class TunnelModel: ObservableObject {
   var providerID: String {
     (manager?.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier ?? "?"
   }
+
+  // fix3 app-side measurements: provider messages are answered nil by
+  // the system on device, so bytes/latency are read in the app itself.
+  private var baselineIface = ""
+  private var baselineUp: UInt32 = 0
+  private var baselineDown: UInt32 = 0
+  private var haveBaseline = false
 
   private var manager: NETunnelProviderManager?
   private var observer: NSObjectProtocol?
@@ -143,6 +152,10 @@ final class TunnelModel: ObservableObject {
       lanes = []
       rttMs = nil
       lossPct = nil
+      bytesUp = 0
+      bytesDown = 0
+      haveBaseline = false
+      baselineIface = ""
     }
   }
 
@@ -243,7 +256,11 @@ final class TunnelModel: ObservableObject {
   }
 
   /// Reads the tunnel's status and what it has logged since last time.
+  /// fix3: UI data comes from the app side (utun counters, TCP probe,
+  /// config exits) because provider messages are answered nil by the
+  /// system on device; the provider attempt stays as a diagnostic.
   func refresh() async {
+    updateAppSide()
     if !pinged {
       pinged = true
       _ = await send("ping")
@@ -259,7 +276,7 @@ final class TunnelModel: ObservableObject {
         note(diag)
       }
     } else {
-      diag = "diag: no answer (\(lastSendProblem)) raw=\(lastReplyRaw)"
+      diag = "diag: app-side up=\(bytesUp) down=\(bytesDown) rtt=\(rttMs.map { String(format: "%.0fms", $0) } ?? "--") provider: no answer (\(lastSendProblem)) raw=\(lastReplyRaw)"
       note(diag)
     }
     if let data = await send("logs"),
@@ -273,17 +290,145 @@ final class TunnelModel: ObservableObject {
     }
   }
 
+  // MARK: app-side measurements (fix3)
+
+  /// Exit names/host from the config text: exits = ["tokyo=host:15300"].
+  private func configExits() -> [(name: String, host: String)] {
+    guard let line = config.split(separator: "\n").first(where: { $0.contains("exits") }) else {
+      return []
+    }
+    // Odd fields of a quote split are the quoted strings.
+    return line.split(separator: "\"", omittingEmptySubsequences: false)
+      .enumerated().filter { $0.offset % 2 == 1 }.compactMap { _, part in
+      let text = String(part)
+      guard let eq = text.firstIndex(of: "=") else { return nil }
+      let name = String(text[..<eq])
+      var host = String(text[text.index(after: eq)...])
+      if let colon = host.lastIndex(of: ":") { host = String(host[..<colon]) }
+      return name.isEmpty || host.isEmpty ? nil : (name, host)
+    }
+  }
+
+  private func updateAppSide() {
+    let found = configExits()
+    if !found.isEmpty {
+      exits = found.map(\.name)
+      if active.isEmpty || !exits.contains(active) { active = exits.first ?? "" }
+    }
+    if let counters = utunCounters() {
+      if !haveBaseline || counters.iface != baselineIface {
+        baselineIface = counters.iface
+        baselineUp = counters.up
+        baselineDown = counters.down
+        haveBaseline = true
+        bytesUp = 0
+        bytesDown = 0
+        note("app-side counters baseline iface=\(counters.iface)")
+      } else {
+        // UInt32 counters wrap; &- gives the wrapped delta. An
+        // extension restart shows up as a new interface name above.
+        bytesUp = Int64(counters.up &- baselineUp)
+        bytesDown = Int64(counters.down &- baselineDown)
+      }
+    }
+    if let host = found.first?.host {
+      Task { [weak self] in
+        let ms = await Self.tcpProbeMs(host: host, port: 8443)
+        await MainActor.run {
+          guard let self, self.status == .connected else { return }
+          if let ms { self.rttMs = ms }
+        }
+      }
+    }
+  }
+
+  /// utun interface byte counters via getifaddrs (AF_LINK if_data).
+  /// Prefers the interface carrying the config's tun-addr address,
+  /// else the utun with the most traffic.
+  private func utunCounters() -> (iface: String, up: UInt32, down: UInt32)? {
+    var head: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&head) == 0, let first = head else { return nil }
+    defer { freeifaddrs(head) }
+    let tunIP = config.split(separator: "\n")
+      .first(where: { $0.contains("tun-addr") })
+      .flatMap { line -> String? in
+        let quoted = line.split(separator: "\"")
+        guard quoted.count >= 2 else { return nil }
+        return String(quoted[1].split(separator: "/").first ?? "")
+      }
+    var byIface: [String: (up: UInt32, down: UInt32)] = [:]
+    var tunIface: String?
+    var cursor: UnsafeMutablePointer<ifaddrs>? = first
+    while let entry = cursor {
+      defer { cursor = entry.pointee.ifa_next }
+      let name = String(cString: entry.pointee.ifa_name)
+      guard name.hasPrefix("utun"), let addr = entry.pointee.ifa_addr else { continue }
+      if addr.pointee.sa_family == sa_family_t(AF_LINK),
+        let data = entry.pointee.ifa_data
+      {
+        let ifData = data.assumingMemoryBound(to: if_data.self).pointee
+        byIface[name] = (ifData.ifi_obytes, ifData.ifi_ibytes)
+      } else if addr.pointee.sa_family == sa_family_t(AF_INET), let tunIP {
+        var ip = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        let sin = UnsafeRawPointer(addr).assumingMemoryBound(to: sockaddr_in.self)
+        var inAddr = sin.pointee.sin_addr
+        inet_ntop(AF_INET, &inAddr, &ip, socklen_t(INET_ADDRSTRLEN))
+        if String(cString: ip) == tunIP { tunIface = name }
+      }
+    }
+    if let tunIface, let counters = byIface[tunIface] {
+      return (tunIface, counters.up, counters.down)
+    }
+    guard let best = byIface.max(by: { UInt64($0.value.up) + UInt64($0.value.down) < UInt64($1.value.up) + UInt64($1.value.down) })
+    else { return nil }
+    return (best.key, best.value.up, best.value.down)
+  }
+
+  /// TCP connect time to the exit host. Traffic likely goes through
+  /// the tunnel, so this is the through-tunnel latency (fix3).
+  private static func tcpProbeMs(host: String, port: UInt16) async -> Double? {
+    await withCheckedContinuation { continuation in
+      let connection = NWConnection(
+        host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+      let started = Date()
+      var done = false
+      let lock = NSLock()
+      func finish(_ value: Double?) {
+        lock.lock()
+        let first = !done
+        done = true
+        lock.unlock()
+        if first {
+          connection.cancel()
+          continuation.resume(returning: value)
+        }
+      }
+      connection.stateUpdateHandler = { state in
+        switch state {
+        case .ready: finish(Date().timeIntervalSince(started) * 1000)
+        case .failed, .cancelled: finish(nil)
+        default: break
+        }
+      }
+      connection.start(queue: .global(qos: .utility))
+      DispatchQueue.global().asyncAfter(deadline: .now() + 3) { finish(nil) }
+    }
+  }
+
   private func take(status body: String) {
     guard let data = body.data(using: .utf8),
       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else { return }
-    exits = json["exits"] as? [String] ?? []
-    active = json["active"] as? String ?? ""
+    let statusExits = json["exits"] as? [String] ?? []
+    if !statusExits.isEmpty { exits = statusExits }
+    let statusActive = json["active"] as? String ?? ""
+    if !statusActive.isEmpty { active = statusActive }
     if active.isEmpty { active = exits.first ?? "" }
     let stats = json["stats"] as? [String: Any] ?? [:]
-    bytesUp = (stats["bytes_up"] as? NSNumber)?.int64Value ?? 0
-    bytesDown = (stats["bytes_down"] as? NSNumber)?.int64Value ?? 0
-    rttMs = (stats["rtt_ms"] as? NSNumber)?.doubleValue
+    // fix3: bytes/rtt shown are app-side; core stats only fill gaps.
+    if bytesUp == 0 { bytesUp = (stats["bytes_up"] as? NSNumber)?.int64Value ?? 0 }
+    if bytesDown == 0 { bytesDown = (stats["bytes_down"] as? NSNumber)?.int64Value ?? 0 }
+    if rttMs == nil { rttMs = (stats["rtt_ms"] as? NSNumber)?.doubleValue }
     lossPct = (stats["loss_pct"] as? NSNumber)?.doubleValue
     lanes = (json["lanes"] as? [[String: Any]] ?? []).map {
       Lane(
