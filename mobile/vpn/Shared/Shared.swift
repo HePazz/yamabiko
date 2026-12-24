@@ -14,7 +14,7 @@ enum Shared {
   /// megabytes. The system stops a packet tunnel extension that passes its
   /// allowance, which developers report as about 50 MB; this figure is a
   /// guess some way under that and has not been tried on a device.
-  static let memoryLimitMB = 36
+  static let memoryLimitMB = 40
 }
 
 /// What the application asks its extension (handleAppMessage), as JSON.
